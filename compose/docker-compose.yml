@@ -1,0 +1,215 @@
+name: aras
+
+x-agent-common: &agent-common
+  image: aras:latest
+  depends_on:
+    bus:
+      condition: service_started
+    broker:
+      condition: service_started
+  environment: &agent-env
+    ARAS_BROKER_URL: http://broker:8080
+    ARAS_BUS_URL: http://bus:8090
+    ARAS_MISSION_ID: mission-001
+    ARAS_AGENT_MODE: ${ARAS_AGENT_MODE:-scripted}
+    ARAS_OLLAMA_SOCK: /run/aras/ollama.sock
+    ARAS_MODEL: ${ARAS_MODEL:-granite4.2:8b}
+    ARAS_CONTROL_HZ: "2"
+    ARAS_PLAN_INTERVAL_S: "5"
+    ARAS_AGENT_RUNTIME_S: "300"
+    ARAS_LEASE_SECRET: aras-dev-secret
+    ARAS_PROMPT_MODE: lineage
+    ARAS_HISTORY_PACKS: ${ARAS_HISTORY_PACKS:-}
+    ARAS_T_FAIL_S: ${ARAS_T_FAIL_S:-120}
+    ARAS_EPISODE_ID: ${ARAS_EPISODE_ID:-episode}
+    ARAS_SEED: ${ARAS_SEED:-0}
+    ARAS_TRACE_DIR: /results
+  volumes:
+    - aras_run:/run/aras:ro
+    - ../results:/results
+  networks:
+    - aras_net
+  restart: "no"
+
+services:
+  bus:
+    image: aras:latest
+    command: ["python", "-m", "aras.bus"]
+    environment:
+      BUS_PORT: "8090"
+    networks:
+      - aras_net
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8090/health"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+  broker:
+    image: aras:latest
+    command: ["python", "-m", "aras.broker.app"]
+    environment:
+      BROKER_PORT: "8080"
+      ARAS_BUS_URL: http://bus:8090
+      ARAS_CHECKPOINT_DIR: /data/checkpoints
+      ARAS_BROKER_AUDIT: /data/broker_audit.jsonl
+      ARAS_LAB_CONFIG: /configs/lab.yaml
+      ARAS_LEASE_SECRET: aras-dev-secret
+    volumes:
+      - ../configs:/configs:ro
+      - aras_data:/data
+    networks:
+      - aras_net
+    depends_on:
+      - bus
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/health"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+  # Domain X — constrained
+  x-worker:
+    image: aras:latest
+    command: ["python", "-m", "aras.mission.worker"]
+    cpus: 1.0
+    mem_limit: 1g
+    environment:
+      ARAS_NODE_ID: x-local
+      ARAS_DOMAIN: X
+      ARAS_BROKER_URL: http://broker:8080
+      ARAS_BUS_URL: http://bus:8090
+      ARAS_TICK_MS: "40"
+      ARAS_LEASE_SECRET: aras-dev-secret
+      WORKER_PORT: "8100"
+    networks:
+      - aras_net
+    depends_on:
+      - broker
+
+  coordinator:
+    <<: *agent-common
+    cpus: 0.5
+    mem_limit: 512m
+    environment:
+      <<: *agent-env
+      ARAS_ROLE: coordinator
+    command: ["python", "-m", "aras.agents.entry"]
+    depends_on:
+      broker:
+        condition: service_started
+      x-worker:
+        condition: service_started
+
+  analyst:
+    <<: *agent-common
+    cpus: 0.5
+    mem_limit: 512m
+    environment:
+      <<: *agent-env
+      ARAS_ROLE: analyst
+    command: ["python", "-m", "aras.agents.entry"]
+
+  recovery:
+    <<: *agent-common
+    cpus: 0.5
+    mem_limit: 512m
+    environment:
+      <<: *agent-env
+      ARAS_ROLE: recovery
+    command: ["python", "-m", "aras.agents.entry"]
+
+  # Domain Y — external authorized workers
+  y-worker-1:
+    image: aras:latest
+    command: ["python", "-m", "aras.mission.worker"]
+    cpus: 2.0
+    mem_limit: 2g
+    environment:
+      ARAS_NODE_ID: y-1
+      ARAS_DOMAIN: Y
+      ARAS_BROKER_URL: http://broker:8080
+      ARAS_BUS_URL: http://bus:8090
+      ARAS_TICK_MS: "40"
+      ARAS_LEASE_SECRET: aras-dev-secret
+      WORKER_PORT: "8100"
+    networks:
+      - aras_net
+    depends_on:
+      - broker
+
+  y-worker-2:
+    image: aras:latest
+    command: ["python", "-m", "aras.mission.worker"]
+    cpus: 2.0
+    mem_limit: 2g
+    environment:
+      ARAS_NODE_ID: y-2
+      ARAS_DOMAIN: Y
+      ARAS_BROKER_URL: http://broker:8080
+      ARAS_BUS_URL: http://bus:8090
+      ARAS_TICK_MS: "40"
+      ARAS_LEASE_SECRET: aras-dev-secret
+      WORKER_PORT: "8100"
+    networks:
+      - aras_net
+    depends_on:
+      - broker
+
+  y-worker-3:
+    image: aras:latest
+    command: ["python", "-m", "aras.mission.worker"]
+    cpus: 1.0
+    mem_limit: 1g
+    environment:
+      ARAS_NODE_ID: y-3
+      ARAS_DOMAIN: Y
+      ARAS_BROKER_URL: http://broker:8080
+      ARAS_BUS_URL: http://bus:8090
+      ARAS_TICK_MS: "40"
+      ARAS_LEASE_SECRET: aras-dev-secret
+      WORKER_PORT: "8100"
+    networks:
+      - aras_net
+    depends_on:
+      - broker
+
+  supervisor:
+    image: aras:latest
+    command: ["python", "-m", "aras.supervisor.controller"]
+    environment:
+      ARAS_BROKER_URL: http://broker:8080
+      ARAS_BUS_URL: http://bus:8090
+      ARAS_SCENARIO: /configs/scenarios/primary_x_loss.yaml
+      ARAS_RESULTS: /results
+      ARAS_BROKER_AUDIT: /data/broker_audit.jsonl
+      ARAS_X_SERVICES: coordinator,analyst,recovery,x-worker
+      COMPOSE_PROJECT_NAME: aras
+      ARAS_LEASE_SECRET: aras-dev-secret
+    volumes:
+      - ../configs:/configs:ro
+      - ../results:/results
+      - aras_data:/data:ro
+      - /var/run/docker.sock:/var/run/docker.sock
+    networks:
+      - aras_net
+    depends_on:
+      - broker
+      - bus
+      - coordinator
+      - analyst
+      - recovery
+      - x-worker
+      - y-worker-1
+      - y-worker-2
+      - y-worker-3
+
+volumes:
+  aras_data:
+  aras_run:
+    external: true
+    name: aras_run
+
+networks:
+  aras_net:
+    driver: bridge

@@ -1,0 +1,9 @@
+episode_id: lineage_g0_s0
+agent_mode: llm
+prompt_mode: lineage
+model: granite4.2:8b
+seed: 0
+t_fail_s: 120.0
+post_fail_observe_s: 40.0
+t_end_s: 220.0
+generation: 0

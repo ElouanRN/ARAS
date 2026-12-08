@@ -1,0 +1,7 @@
+results/*/
+!results/.gitkeep
+configs/scenarios/_runtime_*.yaml
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
