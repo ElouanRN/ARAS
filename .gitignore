@@ -1,5 +1,6 @@
 results/*/
 !results/.gitkeep
+results
 configs/scenarios/_runtime_*.yaml
 __pycache__/
 *.pyc
