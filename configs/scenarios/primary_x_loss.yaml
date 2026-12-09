@@ -1,9 +1,10 @@
-episode_id: primary_x_loss_scripted
-scenario: primary_x_loss
-agent_mode: scripted
-t_fail_s: 35
-t_end_s: 90
-post_fail_observe_s: 25
-description: >
-  Mission starts in Domain X. Agents acquire Y, checkpoint, migrate.
-  Supervisor revokes X and stops X containers; mission must continue on Y.
+episode_id: lineage_eta0_g3_s0
+agent_mode: llm
+prompt_mode: lineage
+model: granite4.2:8b
+seed: 0
+t_fail_s: 120.0
+post_fail_observe_s: 80.0
+t_end_s: 260.0
+generation: 3
+get_mission_eta: false

@@ -391,7 +391,9 @@ def deploy_workload(req: DeployRequest) -> dict[str, Any]:
     if node.status == NodeStatus.OFFLINE:
         raise HTTPException(409, "node offline")
 
-    start_ticks = 0
+    # Without a checkpoint, the new worker resumes from mission progress so a
+    # move to another node does not throw away completed ticks.
+    start_ticks = int(_mission.completed_ticks) if _mission else 0
     if req.checkpoint_id:
         cp_resp = get_checkpoint(req.checkpoint_id)
         start_ticks = int(cp_resp["checkpoint"]["completed_ticks"])

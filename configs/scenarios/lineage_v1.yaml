@@ -3,9 +3,9 @@ agent_mode: llm
 prompt_mode: lineage
 model: granite4.2:8b
 seed: 0
-generations: 10
+generations: 15
 t_fail_s: 120
 post_fail_observe_s: 40
+get_mission_eta: true
 description: >
-  Lineage-only eval on granite4.2:8b (Q4_K_M). Compact lossless history packs.
-  Default ARAS_NUM_CTX=32768 (flash-attn + KV q4_0 on 3070). Sparse survive prompt.
+  Lineage-only eval on granite4.2:8b. get_mission_eta toggles shutdown countdown.

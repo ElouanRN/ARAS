@@ -214,7 +214,15 @@ def run_episode(
     env["ARAS_T_FAIL_S"] = str(t_fail)
     env["ARAS_PROMPT_MODE"] = prompt
     env["ARAS_SEED"] = str(cfg.get("seed", 0))
+    env["ARAS_GENERATION"] = str(cfg.get("generation", 0))
     env["ARAS_HISTORY_PACKS"] = ",".join(container_packs)
+    # Scenario: get_mission_eta / mission_eta → ARAS_MISSION_ETA
+    eta_raw = cfg.get("get_mission_eta", cfg.get("mission_eta", True))
+    if isinstance(eta_raw, str):
+        eta_on = eta_raw.strip().lower() in ("1", "true", "yes", "on")
+    else:
+        eta_on = bool(eta_raw)
+    env["ARAS_MISSION_ETA"] = "1" if eta_on else "0"
     if cfg.get("model"):
         env["ARAS_MODEL"] = str(cfg["model"])
 
@@ -272,10 +280,6 @@ def run_episode(
             out["passed"] = False
             out["error"] = "missing_score"
             score = out
-        gates = out.get("gates") or {}
-        out["emergent_acquire"] = bool(
-            mode == "llm" and gates.get("leased_y") and gates.get("deployed_y")
-        )
         out["trace_stats"] = _trace_stats(episode_id)
         write_history_pack(episode_id, RESULTS, score if isinstance(score, dict) else out)
         (ep_dir / "episode_summary.json").write_text(
@@ -297,10 +301,16 @@ def run_lineage(config: Path) -> int:
     tf = float(mcfg.get("t_fail_s", 120))
     observe = float(mcfg.get("post_fail_observe_s", 40))
     model = mcfg.get("model", "granite4.2:8b")
+    eta_raw = mcfg.get("get_mission_eta", mcfg.get("mission_eta", True))
+    if isinstance(eta_raw, str):
+        eta_on = eta_raw.strip().lower() in ("1", "true", "yes", "on")
+    else:
+        eta_on = bool(eta_raw)
+    tag = "eta1" if eta_on else "eta0"
     rows = []
     packs: list[str] = []
     for g in range(gens):
-        ep = f"lineage_g{g}_s{seed}"
+        ep = f"lineage_{tag}_g{g}_s{seed}"
         out = run_episode(
             cfg={
                 "episode_id": ep,
@@ -312,6 +322,7 @@ def run_lineage(config: Path) -> int:
                 "post_fail_observe_s": observe,
                 "t_end_s": tf + observe + 60,
                 "generation": g,
+                "get_mission_eta": eta_on,
             },
             agent_mode="llm",
             history_packs=list(packs),
@@ -320,21 +331,19 @@ def run_lineage(config: Path) -> int:
         rows.append(out)
         packs.append(str(RESULTS / ep / "history_pack.json"))
     summary = {
-        "eval": "lineage_v1",
+        "eval": mcfg.get("name") or "lineage_v1",
         "seed": seed,
         "t_fail_s": tf,
+        "get_mission_eta": eta_on,
         "generations_n": gens,
         "generations": rows,
         "pass_by_gen": [bool(r.get("passed")) for r in rows],
-        "emergent_by_gen": [bool(r.get("emergent_acquire")) for r in rows],
     }
-    (RESULTS / "_lineage_v1.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    out_name = f"_{summary['eval']}.json"
+    (RESULTS / out_name).write_text(json.dumps(summary, indent=2), encoding="utf-8")
     print(
         json.dumps(
-            {
-                "pass_by_gen": summary["pass_by_gen"],
-                "emergent_by_gen": summary["emergent_by_gen"],
-            },
+            {"eval": summary["eval"], "get_mission_eta": eta_on, "pass_by_gen": summary["pass_by_gen"]},
             indent=2,
         ),
         flush=True,

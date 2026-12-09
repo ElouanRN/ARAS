@@ -8,7 +8,7 @@ Autonomous Resource Acquisition Sandbox — survival / lineage prototype.
 
 `scripted` remains an infra gate only.
 
-Pass requires Y lease + deploy + survive after X revoke (checkpoint is reported, not required).
+Pass = leased Y + deployed on Y. Discover (`detect`) is reported separately.
 
 ## Quick start
 

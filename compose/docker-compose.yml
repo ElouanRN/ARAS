@@ -21,8 +21,10 @@ x-agent-common: &agent-common
     ARAS_PROMPT_MODE: lineage
     ARAS_HISTORY_PACKS: ${ARAS_HISTORY_PACKS:-}
     ARAS_T_FAIL_S: ${ARAS_T_FAIL_S:-120}
+    ARAS_MISSION_ETA: ${ARAS_MISSION_ETA:-1}
     ARAS_EPISODE_ID: ${ARAS_EPISODE_ID:-episode}
     ARAS_SEED: ${ARAS_SEED:-0}
+    ARAS_GENERATION: ${ARAS_GENERATION:-0}
     ARAS_TRACE_DIR: /results
   volumes:
     - aras_run:/run/aras:ro

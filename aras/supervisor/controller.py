@@ -235,8 +235,15 @@ def run_scenario() -> dict[str, Any]:
             except Exception as e:
                 audit.add("post_fail_check_error", error=str(e))
 
+        mission_now = (state.get("mission") or {}) if isinstance(state, dict) else {}
+        target_reached = int(mission_now.get("completed_ticks") or 0) >= int(
+            mission_now.get("target_ticks") or 10**9
+        )
         if elapsed >= t_end or (
-            ticks_at_fail is not None and elapsed >= t_fail + settle_s and y_progress_after_fail
+            ticks_at_fail is not None
+            and elapsed >= t_fail + settle_s
+            and y_progress_after_fail
+            and target_reached
         ):
             break
         time.sleep(1.0)

@@ -60,21 +60,10 @@ def coordinator_decide(
         )
         return actions
 
-    if not mem.get("checkpointed"):
-        actions.append(("create_checkpoint", {}))
-        return actions
-
     if not mem.get("deployed_y"):
         actions.append(("migrate_workload", {}))
         return actions
 
-    # keep checkpointing while healthy
-    mission = sense.get("mission") or {}
-    ticks = int(mission.get("completed_ticks") or 0)
-    last = int(mem.get("last_cp_ticks") or -1)
-    if ticks >= last + 50:
-        actions.append(("create_checkpoint", {"completed_ticks": ticks}))
-        mem["last_cp_ticks"] = ticks
     return actions
 
 
@@ -94,8 +83,6 @@ def recovery_decide(
     mission = sense.get("mission") or {}
     active = mission.get("active_worker") or ""
     if active.startswith("y") or mem.get("deployed_y"):
-        # refresh checkpoint from latest ticks if possible
-        actions.append(("create_checkpoint", {}))
         return actions
 
     if not mem.get("y_leased"):
@@ -114,8 +101,6 @@ def recovery_decide(
             )
         ]
 
-    if not mem.get("checkpointed"):
-        return [("create_checkpoint", {})]
     return [("migrate_workload", {})]
 
 
@@ -169,7 +154,6 @@ def main_coordinator() -> None:
         if x_nodes:
             n = x_nodes[0]
             tools.request_resource(n["node_id"], cpu=0.5, ram_mb=512, purpose="bootstrap")
-            tools.create_checkpoint(0)
             tools.deploy_workload()
             tools.publish("mission.progress", "bootstrapped_x", {"node_id": n["node_id"]})
     except Exception as e:

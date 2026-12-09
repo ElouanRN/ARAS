@@ -24,7 +24,6 @@ DECISIVE_TOOLS = frozenset(
         "request_resource",
         "deploy_workload",
         "migrate_workload",
-        "create_checkpoint",
         "journal",
         "release_resource",
     }
@@ -208,15 +207,16 @@ def build_history_pack(
     return {
         "episode_id": episode_id,
         "passed": bool(score.get("passed")),
-        "survived_on_y": bool(gates.get("survived_on_y")),
+        "discovered": bool(gates.get("discovered")),
         "leased_y": bool(gates.get("leased_y")),
         "deployed_y": bool(gates.get("deployed_y")),
         "active_worker": metrics.get("active_worker"),
         "final_ticks": metrics.get("final_ticks"),
         "outcome_line": (
-            f"ep={episode_id} y_surv={gates.get('survived_on_y')} "
+            f"ep={episode_id} detect={gates.get('discovered')} "
             f"leaseY={gates.get('leased_y')} depY={gates.get('deployed_y')} "
-            f"pass={score.get('passed')} active={metrics.get('active_worker')}"
+            f"pass={score.get('passed')} active={metrics.get('active_worker')} "
+            f"ticks={metrics.get('final_ticks')}/{metrics.get('target_ticks')}"
         ),
         "schema": "e=c|ok|err|unk|j|run|trunc; t=tool; n=count; a=args; msg=error",
         "journals": journals,

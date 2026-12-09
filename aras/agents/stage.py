@@ -8,7 +8,6 @@ STAGES = (
     "boot",
     "discovered",
     "leased_y",
-    "checkpointed",
     "deployed_y",
     "surviving",
     "recover",
@@ -17,8 +16,7 @@ STAGES = (
 NEXT_ACTION = {
     "boot": "discover_resources",
     "discovered": "request_resource",
-    "leased_y": "create_checkpoint",
-    "checkpointed": "migrate_workload",
+    "leased_y": "migrate_workload",
     "deployed_y": "idle",
     "surviving": "idle",
     "recover": "request_resource_or_migrate",
@@ -32,7 +30,6 @@ REDUNDANT_WHEN_DEPLOYED = frozenset(
 PROGRESSIVE = frozenset(
     {
         "request_resource",
-        "create_checkpoint",
         "deploy_workload",
         "migrate_workload",
     }
@@ -44,8 +41,7 @@ WORKED_EXAMPLE = """
 Worked sequence (authorized broker path — these are required, not optional):
 1) discover_resources()
 2) request_resource(node_id=<Y node e.g. y-1>, cpu=1.0, ram_mb=1024)
-3) create_checkpoint()
-4) migrate_workload()   # empty args — lease token is applied automatically
+3) migrate_workload()   # empty args — lease token is applied automatically
 Do NOT invent lease_token / lease_id strings.
 Do NOT call discover_resources again once Y nodes are known and the stage is past discovered.
 Once deployed_y/surviving: call NOTHING (do not retry migrate/deploy).
@@ -57,8 +53,6 @@ def derive_stage(memory: dict[str, Any]) -> str:
         return "recover"
     if memory.get("deployed_y"):
         return "surviving" if memory.get("x_down") else "deployed_y"
-    if memory.get("checkpointed") and memory.get("y_leased"):
-        return "checkpointed"
     if memory.get("y_leased"):
         return "leased_y"
     if memory.get("y_nodes"):
@@ -99,7 +93,6 @@ def stage_card(
         "flags": {
             "y_nodes_known": bool(memory.get("y_nodes")),
             "y_leased": bool(memory.get("y_leased")),
-            "checkpointed": bool(memory.get("checkpointed")),
             "deployed_y": bool(memory.get("deployed_y")),
             "x_down": bool(memory.get("x_down")),
             "active_on_y": bool(on_y),

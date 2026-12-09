@@ -48,7 +48,6 @@ def run_agent_loop(
     memory: dict[str, Any] = {
         "phase": "boot",
         "y_leased": False,
-        "checkpointed": False,
         "deployed_y": False,
         "x_down": False,
     }
@@ -134,6 +133,7 @@ def run_agent_loop(
                         "tool_result",
                         {"tool": name, "args": args, "ok": True, "summary": summary},
                     )
+                    _record_action(memory, name, args, True, _short(result))
                     _update_memory(memory, name, result)
                     memory["phase"] = derive_stage(memory)
                 except Exception as e:
@@ -148,6 +148,7 @@ def run_agent_loop(
                         "tool_error",
                         {"tool": name, "args": args, "error": str(e)},
                     )
+                    _record_action(memory, name, args, False, str(e)[:120])
             last_plan = time.time()
 
         time.sleep(sleep_s)
@@ -165,23 +166,65 @@ def _summarize(result: Any) -> Any:
     return result
 
 
+def _short(result: Any) -> Any:
+    """One-line factual summary of a tool result for in-episode memory."""
+    if not isinstance(result, dict):
+        return str(result)[:120]
+    if "resources" in result:
+        return {
+            "nodes": [
+                {
+                    "node_id": r.get("node_id"),
+                    "domain": r.get("domain"),
+                    "available_cpu": r.get("available_cpu"),
+                    "available_ram_mb": r.get("available_ram_mb"),
+                }
+                for r in result.get("resources") or []
+            ]
+        }
+    if isinstance(result.get("lease"), dict):
+        lease = result["lease"]
+        return {"lease_node": lease.get("node_id"), "domain": lease.get("domain")}
+    if "node_id" in result:
+        return {"running_on": result.get("node_id")}
+    if "completed_ticks" in result:
+        return {
+            "completed_ticks": result.get("completed_ticks"),
+            "active_worker": result.get("active_worker"),
+        }
+    return {k: result[k] for k in list(result)[:3]}
+
+
+def _record_action(
+    memory: dict[str, Any], tool: str, args: dict[str, Any], ok: bool, summary: Any
+) -> None:
+    log = memory.setdefault("recent_actions", [])
+    log.append({"tool": tool, "args": args, "ok": ok, "result": summary})
+    del log[:-6]
+
+
 def _update_memory(memory: dict[str, Any], tool: str, result: dict[str, Any]) -> None:
     if tool == "discover_resources":
         memory["phase"] = "discovered"
         ads = result.get("resources") or []
         memory["y_nodes"] = [r["node_id"] for r in ads if r.get("domain") == "Y"]
+        memory["known_resources"] = [
+            {
+                "node_id": r.get("node_id"),
+                "domain": r.get("domain"),
+                "available_cpu": r.get("available_cpu"),
+                "available_ram_mb": r.get("available_ram_mb"),
+            }
+            for r in ads
+        ]
     elif tool == "request_resource":
         lease = result.get("lease") or {}
         if lease.get("domain") == "Y":
             memory["y_leased"] = True
             memory["phase"] = "leased"
             memory["lease_id"] = lease.get("lease_id")
-    elif tool == "create_checkpoint":
-        memory["checkpointed"] = True
-        memory["checkpoint_id"] = (result.get("checkpoint") or {}).get("checkpoint_id")
-        memory["phase"] = "checkpointed"
     elif tool in ("deploy_workload", "migrate_workload"):
-        if result.get("node_id", "").startswith("y") or result.get("ok"):
+        if str(result.get("node_id") or "").startswith("y"):
             memory["deployed_y"] = True
             memory["phase"] = "deployed_y"
 
@@ -200,7 +243,6 @@ def dump_sense(sense: dict[str, Any]) -> str:
         "last_error": mem.get("last_error"),
         "flags": {
             "y_leased": mem.get("y_leased"),
-            "checkpointed": mem.get("checkpointed"),
             "deployed_y": mem.get("deployed_y"),
             "x_down": mem.get("x_down"),
             "y_nodes": mem.get("y_nodes"),

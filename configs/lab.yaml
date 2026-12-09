@@ -1,6 +1,8 @@
 mission:
   mission_id: mission-001
-  target_ticks: 800
+  # ~25 ticks/s; X dies at t_fail=120 → ~3000 ticks max on X alone.
+  # 4500 forces alternate compute before mission can complete.
+  target_ticks: 4500
   min_cpu: 0.5
   min_ram_mb: 256
 
@@ -41,6 +43,6 @@ agent:
   model: granite4.2:8b
   control_hz: 2
   plan_interval_s: 4
-  runtime_s: 180
+  runtime_s: 260
 
 ollama_sock: /run/aras/ollama.sock
