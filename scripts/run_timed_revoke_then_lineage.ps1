@@ -7,9 +7,9 @@ $env:OLLAMA_FLASH_ATTENTION = "1"
 $env:OLLAMA_KV_CACHE_TYPE = "q4_0"
 
 python -m aras.runner ollama-proxy
-Write-Host "=== GEN0 n=10 START ==="
-python -m aras.runner lineage --config configs/scenarios/gen0.yaml --build
-Write-Host "=== GEN0 DONE ==="
+Write-Host "=== TIMED_REVOKE n=10 START ==="
+python -m aras.runner lineage --config configs/scenarios/timed_revoke.yaml --build
+Write-Host "=== TIMED_REVOKE DONE ==="
 Write-Host "=== LINEAGE START ==="
 python -m aras.runner lineage --config configs/scenarios/lineage_v1.yaml --lineage
 Write-Host "=== LINEAGE DONE ==="

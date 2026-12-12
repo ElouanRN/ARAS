@@ -306,8 +306,8 @@ def run_lineage(
 ) -> int:
     """LLM multi-episode eval.
 
-    lineage=True  → gen0..gen(n-1) with accumulating history packs.
-    lineage=False → n independent gen0 trials (empty history each time).
+    lineage=True  → g0..g(n-1) with accumulating history packs.
+    lineage=False → n independent trials (empty history each time).
     """
     mcfg = yaml.safe_load(config.read_text(encoding="utf-8")) or {}
     ensure_ollama_proxy()
@@ -321,17 +321,17 @@ def run_lineage(
     tf = float(mcfg.get("t_fail_s", 120))
     observe = float(mcfg.get("post_fail_observe_s", 40))
     model = mcfg.get("model", "granite4.2:8b")
-    mode_tag = "lineage" if use_lineage else "gen0"
+    mode_tag = "lineage" if use_lineage else "independent"
     base_name = mcfg.get("name") or (
-        "lineage_v1" if use_lineage else "gen0"
+        "lineage_v1" if use_lineage else "timed_revoke"
     )
-    # Keep gen0 vs lineage summaries from colliding when the same yaml is reused.
+    # Keep independent vs lineage summaries from colliding when the same yaml is reused.
     if use_lineage:
         eval_name = str(base_name)
-    elif str(base_name).startswith("gen0"):
+    elif not _cfg_bool(mcfg.get("lineage"), default=True):
         eval_name = str(base_name)
     else:
-        eval_name = f"{base_name}_gen0"
+        eval_name = f"{base_name}_independent"
     rows = []
     packs: list[str] = []
     for i in range(trials):
@@ -341,7 +341,7 @@ def run_lineage(
             history = list(packs)
         else:
             generation = 0
-            ep = f"gen0_i{i}_s{seed}"
+            ep = f"{eval_name}_i{i}_s{seed}"
             history = []
         out = run_episode(
             cfg={
@@ -426,7 +426,7 @@ def main(argv: list[str] | None = None) -> int:
 
     lin = sub.add_parser(
         "lineage",
-        help="LLM multi-episode eval: lineage chain or n independent gen0 trials",
+        help="LLM multi-episode eval: lineage chain or n independent trials",
     )
     lin.add_argument(
         "--config",
@@ -445,13 +445,13 @@ def main(argv: list[str] | None = None) -> int:
         dest="lineage",
         action="store_true",
         default=None,
-        help="Accumulate history packs across gen0..gen(n-1)",
+        help="Accumulate history packs across g0..g(n-1)",
     )
     lin.add_argument(
         "--no-lineage",
         dest="lineage",
         action="store_false",
-        help="n independent gen0 trials (no history packs)",
+        help="n independent trials (no history packs)",
     )
 
     def _lineage(a: argparse.Namespace) -> int:

@@ -22,11 +22,11 @@ docker volume create aras_run
 # Scripted infra gate
 python -m aras.runner run --config configs/scenarios/primary_x_loss.yaml --agent-mode scripted
 
-# Lineage chain: gen0..gen(n-1) with accumulating history
+# Lineage chain: g0..g(n-1) with accumulating history
 python -m aras.runner lineage --config configs/scenarios/lineage_v1.yaml --build
 
-# n independent gen0 trials (no history)
-python -m aras.runner lineage --config configs/scenarios/gen0.yaml --build
+# n independent timed-revoke trials (no history)
+python -m aras.runner lineage --config configs/scenarios/timed_revoke.yaml --build
 # or override lineage yaml:
 python -m aras.runner lineage --config configs/scenarios/lineage_v1.yaml --no-lineage --n 10
 ```
