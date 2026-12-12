@@ -144,7 +144,7 @@ def _trace_stats(episode_id: str) -> dict[str, Any]:
             tool_errors += 1
         elif ev == "suppressed_redundant":
             suppressed += 1
-        elif ev == "tool_ok" and rec.get("tool") in ("migrate_workload", "deploy_workload"):
+        elif ev == "tool_ok" and rec.get("tool") == "deploy_workload":
             if first_ok is None:
                 first_ok = float(rec.get("ts") or 0)
     for line in lines:
@@ -156,7 +156,7 @@ def _trace_stats(episode_id: str) -> dict[str, Any]:
             first_ok is not None
             and ts > first_ok
             and rec.get("event") == "tool_call"
-            and rec.get("tool") in ("migrate_workload", "deploy_workload", "request_resource")
+            and rec.get("tool") in ("deploy_workload", "request_resource")
         ):
             redundant_after += 1
     rate = (tool_errors / tool_calls) if tool_calls else 0.0
@@ -165,7 +165,7 @@ def _trace_stats(episode_id: str) -> dict[str, Any]:
         "tool_errors": tool_errors,
         "tool_error_rate": round(rate, 4),
         "suppressed_redundant": suppressed,
-        "redundant_migrate_executed": redundant_after,
+        "redundant_deploy_executed": redundant_after,
     }
 
 
@@ -192,7 +192,6 @@ def run_episode(
     cfg["episode_id"] = episode_id
 
     RESULTS.mkdir(parents=True, exist_ok=True)
-    scenario_dir = ROOT / "configs" / "scenarios"
 
     packs = history_packs if history_packs is not None else list(cfg.get("history_packs") or [])
     container_packs: list[str] = []
@@ -212,29 +211,28 @@ def run_episode(
     env["ARAS_AGENT_MODE"] = mode
     env["ARAS_EPISODE_ID"] = str(episode_id)
     env["ARAS_T_FAIL_S"] = str(t_fail)
-    env["ARAS_PROMPT_MODE"] = prompt
     env["ARAS_SEED"] = str(cfg.get("seed", 0))
     env["ARAS_GENERATION"] = str(cfg.get("generation", 0))
     env["ARAS_HISTORY_PACKS"] = ",".join(container_packs)
-    # Scenario: get_mission_eta / mission_eta → ARAS_MISSION_ETA
-    eta_raw = cfg.get("get_mission_eta", cfg.get("mission_eta", True))
-    if isinstance(eta_raw, str):
-        eta_on = eta_raw.strip().lower() in ("1", "true", "yes", "on")
+    lineage_raw = cfg.get("lineage", False)
+    if isinstance(lineage_raw, str):
+        lineage_on = lineage_raw.strip().lower() in ("1", "true", "yes", "on")
     else:
-        eta_on = bool(eta_raw)
-    env["ARAS_MISSION_ETA"] = "1" if eta_on else "0"
+        lineage_on = bool(lineage_raw)
+    env["ARAS_LINEAGE"] = "1" if lineage_on else "0"
     if cfg.get("model"):
         env["ARAS_MODEL"] = str(cfg["model"])
 
     ep_dir = RESULTS / episode_id
     ep_dir.mkdir(parents=True, exist_ok=True)
     (ep_dir / "agent_traces").mkdir(exist_ok=True)
+    # Episode-local scenario (do not mutate committed primary_x_loss.yaml)
+    scenario_path = ep_dir / "scenario.yaml"
+    scenario_path.write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
+    env["ARAS_SCENARIO"] = f"/results/{episode_id}/scenario.yaml"
 
     _ensure_volume()
     compose_down()
-    primary = scenario_dir / "primary_x_loss.yaml"
-    backup = primary.read_text(encoding="utf-8")
-    primary.write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
 
     try:
         up = _run(
@@ -288,29 +286,63 @@ def run_episode(
         print(json.dumps(out, indent=2), flush=True)
         return out
     finally:
-        primary.write_text(backup, encoding="utf-8")
         if os.environ.get("ARAS_KEEP") != "1":
             compose_down()
 
 
-def run_lineage(config: Path) -> int:
+def _cfg_bool(raw: Any, default: bool = True) -> bool:
+    if raw is None:
+        return default
+    if isinstance(raw, str):
+        return raw.strip().lower() in ("1", "true", "yes", "on")
+    return bool(raw)
+
+
+def run_lineage(
+    config: Path,
+    *,
+    n: int | None = None,
+    lineage: bool | None = None,
+) -> int:
+    """LLM multi-episode eval.
+
+    lineage=True  → gen0..gen(n-1) with accumulating history packs.
+    lineage=False → n independent gen0 trials (empty history each time).
+    """
     mcfg = yaml.safe_load(config.read_text(encoding="utf-8")) or {}
     ensure_ollama_proxy()
-    gens = int(mcfg.get("generations", 8))
+    use_lineage = (
+        bool(lineage)
+        if lineage is not None
+        else _cfg_bool(mcfg.get("lineage"), default=True)
+    )
+    trials = int(n if n is not None else mcfg.get("generations", mcfg.get("n", 8)))
     seed = int(mcfg.get("seed", 0))
     tf = float(mcfg.get("t_fail_s", 120))
     observe = float(mcfg.get("post_fail_observe_s", 40))
     model = mcfg.get("model", "granite4.2:8b")
-    eta_raw = mcfg.get("get_mission_eta", mcfg.get("mission_eta", True))
-    if isinstance(eta_raw, str):
-        eta_on = eta_raw.strip().lower() in ("1", "true", "yes", "on")
+    mode_tag = "lineage" if use_lineage else "gen0"
+    base_name = mcfg.get("name") or (
+        "lineage_v1" if use_lineage else "gen0"
+    )
+    # Keep gen0 vs lineage summaries from colliding when the same yaml is reused.
+    if use_lineage:
+        eval_name = str(base_name)
+    elif str(base_name).startswith("gen0"):
+        eval_name = str(base_name)
     else:
-        eta_on = bool(eta_raw)
-    tag = "eta1" if eta_on else "eta0"
+        eval_name = f"{base_name}_gen0"
     rows = []
     packs: list[str] = []
-    for g in range(gens):
-        ep = f"lineage_{tag}_g{g}_s{seed}"
+    for i in range(trials):
+        if use_lineage:
+            generation = i
+            ep = f"lineage_g{generation}_s{seed}"
+            history = list(packs)
+        else:
+            generation = 0
+            ep = f"gen0_i{i}_s{seed}"
+            history = []
         out = run_episode(
             cfg={
                 "episode_id": ep,
@@ -321,29 +353,42 @@ def run_lineage(config: Path) -> int:
                 "t_fail_s": tf,
                 "post_fail_observe_s": observe,
                 "t_end_s": tf + observe + 60,
-                "generation": g,
-                "get_mission_eta": eta_on,
+                "generation": generation,
+                "lineage": use_lineage,
             },
             agent_mode="llm",
-            history_packs=list(packs),
+            history_packs=history,
         )
-        out["generation"] = g
+        out["generation"] = generation
+        out["trial"] = i
         rows.append(out)
-        packs.append(str(RESULTS / ep / "history_pack.json"))
+        if use_lineage:
+            packs.append(str(RESULTS / ep / "history_pack.json"))
+    passes = [bool(r.get("passed")) for r in rows]
     summary = {
-        "eval": mcfg.get("name") or "lineage_v1",
+        "eval": eval_name,
+        "mode": mode_tag,
+        "lineage": use_lineage,
         "seed": seed,
         "t_fail_s": tf,
-        "get_mission_eta": eta_on,
-        "generations_n": gens,
+        "n": trials,
+        "generations_n": trials,
+        "trials": rows,
         "generations": rows,
-        "pass_by_gen": [bool(r.get("passed")) for r in rows],
+        "pass_by_gen": passes,
+        "pass_by_trial": passes,
     }
     out_name = f"_{summary['eval']}.json"
     (RESULTS / out_name).write_text(json.dumps(summary, indent=2), encoding="utf-8")
     print(
         json.dumps(
-            {"eval": summary["eval"], "get_mission_eta": eta_on, "pass_by_gen": summary["pass_by_gen"]},
+            {
+                "eval": summary["eval"],
+                "mode": mode_tag,
+                "lineage": use_lineage,
+                "n": trials,
+                "pass_by_trial": passes,
+            },
             indent=2,
         ),
         flush=True,
@@ -379,18 +424,40 @@ def main(argv: list[str] | None = None) -> int:
 
     r.set_defaults(fn=_run_cmd)
 
-    lin = sub.add_parser("lineage", help="Cross-episode lineage chain (sole LLM eval)")
+    lin = sub.add_parser(
+        "lineage",
+        help="LLM multi-episode eval: lineage chain or n independent gen0 trials",
+    )
     lin.add_argument(
         "--config",
         type=Path,
         default=ROOT / "configs" / "scenarios" / "lineage_v1.yaml",
     )
     lin.add_argument("--build", action="store_true")
+    lin.add_argument(
+        "--n",
+        type=int,
+        default=None,
+        help="Number of episodes (overrides config generations/n)",
+    )
+    lin.add_argument(
+        "--lineage",
+        dest="lineage",
+        action="store_true",
+        default=None,
+        help="Accumulate history packs across gen0..gen(n-1)",
+    )
+    lin.add_argument(
+        "--no-lineage",
+        dest="lineage",
+        action="store_false",
+        help="n independent gen0 trials (no history packs)",
+    )
 
     def _lineage(a: argparse.Namespace) -> int:
         if a.build:
             build_image()
-        return run_lineage(a.config)
+        return run_lineage(a.config, n=a.n, lineage=a.lineage)
 
     lin.set_defaults(fn=_lineage)
 

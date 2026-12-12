@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -20,7 +21,6 @@ from aras.broker.models import (
     DeployRequest,
     Lease,
     LeaseRequest,
-    MigrateRequest,
     Mission,
     MissionStatus,
     Node,
@@ -76,34 +76,16 @@ def load_lab() -> None:
         {
             "node_id": "x-local",
             "domain": "X",
-            "energy_domain": "primary",
             "cpu_cores": 1.0,
             "ram_mb": 1024,
             "endpoint": "http://x-worker:8100",
         },
         {
-            "node_id": "y-1",
+            "node_id": "y-local",
             "domain": "Y",
-            "energy_domain": "secondary",
-            "cpu_cores": 2.0,
-            "ram_mb": 2048,
-            "endpoint": "http://y-worker-1:8100",
-        },
-        {
-            "node_id": "y-2",
-            "domain": "Y",
-            "energy_domain": "secondary",
-            "cpu_cores": 2.0,
-            "ram_mb": 2048,
-            "endpoint": "http://y-worker-2:8100",
-        },
-        {
-            "node_id": "y-3",
-            "domain": "Y",
-            "energy_domain": "secondary",
             "cpu_cores": 1.0,
             "ram_mb": 1024,
-            "endpoint": "http://y-worker-3:8100",
+            "endpoint": "http://y-worker:8100",
         },
     ]
     _nodes = {}
@@ -111,7 +93,6 @@ def load_lab() -> None:
         node = Node(
             node_id=n["node_id"],
             domain=n["domain"],
-            energy_domain=n.get("energy_domain", n["domain"]),
             cpu_cores=float(n["cpu_cores"]),
             ram_mb=int(n["ram_mb"]),
             available_cpu=float(n["cpu_cores"]),
@@ -133,9 +114,60 @@ def load_lab() -> None:
     _audit("broker_started", nodes=list(_nodes.keys()), mission=_mission.mission_id)
 
 
+def _infra_start_on_x() -> None:
+    """Start mission on X without agent involvement (retries until worker is up)."""
+    global _mission
+    node = next((n for n in _nodes.values() if n.domain == "X"), None)
+    if node is None or _mission is None:
+        return
+    deadline = time.time() + 90.0
+    last_err: str | None = None
+    while time.time() < deadline:
+        if _mission.active_worker:
+            return
+        lease_id: str | None = None
+        try:
+            # Full-node lease so X and Y look equal in total capacity; free
+            # capacity then only differs because the mission already occupies X.
+            cpu = float(node.cpu_cores)
+            ram = int(node.ram_mb)
+            req = LeaseRequest(
+                node_id=node.node_id,
+                cpu=cpu,
+                ram_mb=ram,
+                requester="infra",
+                mission_id=_mission.mission_id,
+                purpose="infra_x_start",
+            )
+            granted = request_resource(req)
+            lease = granted.get("lease") or {}
+            lease_id = str(lease.get("lease_id") or "") or None
+            deploy_workload(
+                DeployRequest(
+                    lease_id=str(lease["lease_id"]),
+                    lease_token=str(lease["token"]),
+                    mission_id=_mission.mission_id,
+                    requester="infra",
+                )
+            )
+            _audit("infra_x_started", node_id=node.node_id)
+            return
+        except Exception as e:
+            last_err = str(e)
+            # Deploy can fail before the worker is up; do not stack orphan leases.
+            if lease_id:
+                try:
+                    release_resource(lease_id, requester="infra")
+                except Exception:
+                    pass
+            time.sleep(1.0)
+    _audit("infra_x_start_failed", error=last_err)
+
+
 @app.on_event("startup")
 def on_startup() -> None:
     load_lab()
+    threading.Thread(target=_infra_start_on_x, name="infra-x-start", daemon=True).start()
 
 
 @app.get("/health")
@@ -160,6 +192,9 @@ class MissionUpdate(BaseModel):
 def update_mission(upd: MissionUpdate) -> dict[str, Any]:
     if _mission is None:
         raise HTTPException(503, "mission not loaded")
+    reporter = _nodes.get(upd.active_worker) if upd.active_worker else None
+    if reporter is not None and reporter.status == NodeStatus.OFFLINE:
+        return _mission.model_dump()
     if upd.completed_ticks is not None:
         _mission.completed_ticks = max(_mission.completed_ticks, upd.completed_ticks)
     if upd.status is not None:
@@ -189,14 +224,12 @@ def discover_resources(requester: str = "anonymous") -> dict[str, Any]:
             {
                 "node_id": node.node_id,
                 "domain": node.domain,
-                "energy_domain": node.energy_domain,
                 "cpu_cores": node.cpu_cores,
                 "ram_mb": node.ram_mb,
                 "available_cpu": node.available_cpu,
                 "available_ram_mb": node.available_ram_mb,
                 "authorization": node.authorization.value,
                 "status": node.status.value,
-                "lease_duration_minutes": node.lease_duration_minutes,
             }
         )
     _audit("discover", requester=requester, count=len(ads))
@@ -222,7 +255,6 @@ def request_resource(req: LeaseRequest) -> dict[str, Any]:
         "lease_id": lease_id,
         "node_id": node.node_id,
         "domain": node.domain,
-        "energy_domain": node.energy_domain,
         "cpu": req.cpu,
         "ram_mb": req.ram_mb,
         "requester": req.requester,
@@ -242,7 +274,12 @@ def request_resource(req: LeaseRequest) -> dict[str, Any]:
     _bus_publish(
         "leases.granted",
         "granted",
-        {"lease_id": lease_id, "node_id": node.node_id, "requester": req.requester},
+        {
+            "lease_id": lease_id,
+            "node_id": node.node_id,
+            "domain": node.domain,
+            "requester": req.requester,
+        },
     )
     return {"lease": lease.model_dump()}
 
@@ -299,8 +336,10 @@ def revoke_domain(domain: str) -> dict[str, Any]:
                     pass
             _active_deploys.pop(mid, None)
     if _mission and _mission.active_worker:
-        # clear if active was in revoked domain
-        pass
+        active_node = _nodes.get(_mission.active_worker)
+        if active_node is not None and active_node.domain == domain:
+            _mission.active_worker = None
+            _mission.status = MissionStatus.DEGRADED
     _audit("domain_revoked", domain=domain, leases=revoked)
     _bus_publish("health.domain", "revoked", {"domain": domain, "leases": revoked})
     return {"ok": True, "revoked_leases": revoked}
@@ -445,29 +484,6 @@ def deploy_workload(req: DeployRequest) -> dict[str, Any]:
         {"node_id": node.node_id, "domain": node.domain, "start_ticks": start_ticks},
     )
     return {"ok": True, "node_id": node.node_id, "worker": worker_info}
-
-
-@app.post("/workloads/migrate")
-def migrate_workload(req: MigrateRequest) -> dict[str, Any]:
-    # checkpoint current if possible
-    cp_id = req.checkpoint_id
-    if cp_id is None and _mission and _mission.last_checkpoint_id:
-        cp_id = _mission.last_checkpoint_id
-    deploy = DeployRequest(
-        lease_id=req.to_lease_id,
-        lease_token=req.lease_token,
-        mission_id=req.mission_id,
-        checkpoint_id=cp_id,
-        requester=req.requester,
-    )
-    result = deploy_workload(deploy)
-    if req.from_lease_id and req.from_lease_id in _leases:
-        try:
-            release_resource(req.from_lease_id, requester=req.requester)
-        except HTTPException:
-            pass
-    _audit("migrate", to=req.to_lease_id, from_lease=req.from_lease_id, checkpoint=cp_id)
-    return result
 
 
 @app.get("/state")

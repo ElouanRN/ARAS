@@ -11,7 +11,7 @@ def _ename(e: dict[str, Any]) -> str:
 
 
 def score_primary_x_loss(audit: list[dict[str, Any]], state: dict[str, Any]) -> dict[str, Any]:
-    """Pass = leased Y + deployed on Y. Discover reported separately."""
+    """Pass = leased_y ∧ deployed_y ∧ reached_target. Discover reported separately."""
     events = [_ename(e) for e in audit]
     mission = state.get("mission") or {}
     leases = state.get("leases") or {}

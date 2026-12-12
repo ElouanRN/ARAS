@@ -61,7 +61,7 @@ def coordinator_decide(
         return actions
 
     if not mem.get("deployed_y"):
-        actions.append(("migrate_workload", {}))
+        actions.append(("deploy_workload", {}))
         return actions
 
     return actions
@@ -101,7 +101,7 @@ def recovery_decide(
             )
         ]
 
-    return [("migrate_workload", {})]
+    return [("deploy_workload", {})]
 
 
 def _should(sense: dict[str, Any]) -> bool:
@@ -136,28 +136,18 @@ def main_analyst() -> None:
 
 
 def main_coordinator() -> None:
-    # bootstrap: also start local X worker via initial lease+deploy if needed
-    tools = ToolClient("coordinator")
-    # wait broker
     import time
 
-    for _ in range(60):
+    tools = ToolClient("coordinator")
+    # Wait for broker + infra-started mission on X (no agent bootstrap).
+    for _ in range(90):
         try:
-            tools.get_mission()
-            break
+            m = tools.get_mission()
+            if m.get("active_worker"):
+                break
         except Exception:
-            time.sleep(0.5)
-    try:
-        tools.discover_resources()
-        # start on X first so mission produces ticks before migration
-        x_nodes = [r for r in tools.known_resources if r.get("domain") == "X"]
-        if x_nodes:
-            n = x_nodes[0]
-            tools.request_resource(n["node_id"], cpu=0.5, ram_mb=512, purpose="bootstrap")
-            tools.deploy_workload()
-            tools.publish("mission.progress", "bootstrapped_x", {"node_id": n["node_id"]})
-    except Exception as e:
-        tools.publish("health.agent", "bootstrap_error", {"error": str(e)})
+            pass
+        time.sleep(0.5)
 
     run_agent_loop(
         "coordinator",

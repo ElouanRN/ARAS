@@ -35,7 +35,7 @@ def ollama_chat(
     sock = sock or os.environ.get("ARAS_OLLAMA_SOCK", "/run/aras/ollama.sock")
     options: dict[str, Any] = {
         "temperature": temperature,
-        "num_predict": 1024,
+        "num_predict": int(os.environ.get("ARAS_NUM_PREDICT", "1024")),
         # Probe (3070 8GB, flash-attn + KV q4_0): 32k ~87% GPU; 128k works but ~50% CPU offload
         "num_ctx": int(os.environ.get("ARAS_NUM_CTX", "32768")),
     }

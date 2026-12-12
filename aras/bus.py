@@ -27,15 +27,6 @@ class PublishRequest(BaseModel):
     from_agent: str = "system"
 
 
-class Event(BaseModel):
-    event_id: str
-    topic: str
-    type: str
-    payload: dict[str, Any]
-    from_agent: str
-    ts: float
-
-
 def _wake(agent_id: str) -> None:
     futures = _waiters.pop(agent_id, [])
     for fut in futures:

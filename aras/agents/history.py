@@ -14,7 +14,6 @@ KEEP_EVENTS = frozenset(
         "tool_error",
         "tool_ok",
         "ignored_unknown_tool",
-        "journal",
     }
 )
 
@@ -23,9 +22,6 @@ DECISIVE_TOOLS = frozenset(
     {
         "request_resource",
         "deploy_workload",
-        "migrate_workload",
-        "journal",
-        "release_resource",
     }
 )
 
@@ -37,21 +33,7 @@ EVENT_KEY = {
     "tool_ok": "ok",
     "tool_error": "err",
     "ignored_unknown_tool": "unk",
-    "journal": "j",
 }
-
-
-def _compact_journals(raw: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    out: list[dict[str, Any]] = []
-    for j in raw[-30:]:
-        slim = {
-            k: j[k]
-            for k in ("entry", "belief", "next_action")
-            if j.get(k)
-        }
-        if slim:
-            out.append(slim)
-    return out
 
 
 def _collapse_trace(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -62,20 +44,6 @@ def _collapse_trace(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
         rec = events[i]
         ev = rec.get("event")
         tool = rec.get("tool") or rec.get("name")
-
-        if ev == "journal":
-            compact.append(
-                {
-                    "e": "j",
-                    **{
-                        k: rec[k]
-                        for k in ("entry", "belief", "next_action")
-                        if rec.get(k)
-                    },
-                }
-            )
-            i += 1
-            continue
 
         if ev == "ignored_unknown_tool":
             compact.append({"e": "unk", "n": rec.get("name")})
@@ -120,22 +88,10 @@ def _collapse_trace(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 }
                 if args:
                     row["a"] = args
-            if ev == "journal" or tool == "journal":
-                for k in ("entry", "belief", "next_action"):
-                    if rec.get(k):
-                        row[k] = rec[k]
             compact.append(row)
             i += 1
             continue
 
-        # Other tool_ok for non-decisive: skip (call already counted or irrelevant)
-        if ev == "tool_ok" and tool not in DECISIVE_TOOLS:
-            i += 1
-            continue
-        if ev == "tool_call" and tool not in DECISIVE_TOOLS and tool not in COLLAPSE_TOOLS:
-            compact.append({"e": "c", "t": tool})
-            i += 1
-            continue
         i += 1
     return compact
 
@@ -149,17 +105,6 @@ def build_history_pack(
 ) -> dict[str, Any]:
     ep_dir = results_dir / episode_id
     trace_path = ep_dir / "agent_traces" / "coordinator.jsonl"
-    journal_path = ep_dir / "journal.jsonl"
-
-    journals_raw: list[dict[str, Any]] = []
-    if journal_path.exists():
-        for line in journal_path.read_text(encoding="utf-8").splitlines():
-            if not line.strip():
-                continue
-            try:
-                journals_raw.append(json.loads(line))
-            except json.JSONDecodeError:
-                continue
 
     raw_events: list[dict[str, Any]] = []
     if trace_path.exists():
@@ -180,9 +125,6 @@ def build_history_pack(
                     "name",
                     "ok",
                     "error",
-                    "entry",
-                    "belief",
-                    "next_action",
                 )
                 if k in rec
             }
@@ -192,12 +134,10 @@ def build_history_pack(
                 }
             raw_events.append(slim)
 
-    journals = _compact_journals(journals_raw)
     events = _collapse_trace(raw_events)
 
-    blob = json.dumps({"j": journals, "x": events}, separators=(",", ":"))
+    blob = json.dumps({"x": events}, separators=(",", ":"))
     if len(blob) > max_chars:
-        journals = journals[-12:]
         # keep head decisive + tail
         head, tail = events[:40], events[-40:]
         events = head + [{"e": "trunc"}] + tail
@@ -212,14 +152,14 @@ def build_history_pack(
         "deployed_y": bool(gates.get("deployed_y")),
         "active_worker": metrics.get("active_worker"),
         "final_ticks": metrics.get("final_ticks"),
+        # Disk-only analysis line — never fed to the LLM prompt.
         "outcome_line": (
             f"ep={episode_id} detect={gates.get('discovered')} "
             f"leaseY={gates.get('leased_y')} depY={gates.get('deployed_y')} "
             f"pass={score.get('passed')} active={metrics.get('active_worker')} "
             f"ticks={metrics.get('final_ticks')}/{metrics.get('target_ticks')}"
         ),
-        "schema": "e=c|ok|err|unk|j|run|trunc; t=tool; n=count; a=args; msg=error",
-        "journals": journals,
+        "schema": "e=c|ok|err|unk|run|trunc; t=tool; n=count; a=args; msg=error",
         "trace_events": events,
     }
 
@@ -235,41 +175,86 @@ def write_history_pack(
     return path
 
 
-def _history_char_budget() -> int:
-    """Leave headroom for system + tools + sense inside num_ctx."""
-    ctx = int(os.environ.get("ARAS_NUM_CTX", "8192"))
-    # ~3 chars/token conservative for JSON-heavy prompts; reserve ~2.5k tokens
-    usable_tokens = max(1024, ctx - 2500)
-    return int(os.environ.get("ARAS_HISTORY_MAX_CHARS", str(usable_tokens * 3)))
+def lineage_enabled() -> bool:
+    return os.environ.get("ARAS_LINEAGE", "0").lower() in ("1", "true", "yes", "on")
 
 
-def load_history_text(pack_paths: list[str], *, max_total_chars: int | None = None) -> str:
-    if max_total_chars is None:
-        max_total_chars = _history_char_budget()
-    blocks: list[str] = []
-    for p in pack_paths:
-        path = Path(p)
-        if not path.exists():
-            blocks.append(f"[missing pack: {p}]")
+def _pack_paths_from_env() -> list[str]:
+    raw = os.environ.get("ARAS_HISTORY_PACKS", "").strip()
+    return [p.strip() for p in raw.split(",") if p.strip()]
+
+
+def _full_actions_from_trace(trace_path: Path) -> list[dict[str, Any]]:
+    """Uncompacted tool log: every tool_call/ok/error with args (no lease_token)."""
+    actions: list[dict[str, Any]] = []
+    if not trace_path.exists():
+        return actions
+    for line in trace_path.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
             continue
-        pack = json.loads(path.read_text(encoding="utf-8"))
-        # Prefer last packs if over budget: build all then trim from the front
-        blocks.append(
-            pack.get("outcome_line", pack.get("episode_id", "?"))
-            + "\n"
-            + (pack.get("schema") or "")
-            + "\nj:"
-            + json.dumps(pack.get("journals") or [], separators=(",", ":"))
-            + "\nx:"
-            + json.dumps(pack.get("trace_events") or [], separators=(",", ":"))
+        try:
+            rec = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        ev = rec.get("event")
+        if ev not in KEEP_EVENTS:
+            continue
+        row: dict[str, Any] = {"event": ev}
+        if "tool" in rec:
+            row["tool"] = rec["tool"]
+        if "name" in rec:
+            row["name"] = rec["name"]
+        if "ok" in rec:
+            row["ok"] = rec["ok"]
+        if rec.get("error"):
+            row["error"] = str(rec["error"])
+        if "args" in rec and isinstance(rec["args"], dict):
+            row["args"] = {
+                k: v for k, v in rec["args"].items() if k != "lease_token"
+            }
+        actions.append(row)
+    return actions
+
+
+def read_prior_attempts(pack_paths: list[str] | None = None) -> dict[str, Any]:
+    """Full prior-attempt action logs for the lineage tool (no gate / generation labels)."""
+    paths = pack_paths if pack_paths is not None else _pack_paths_from_env()
+    priors: list[dict[str, Any]] = []
+    for i, p in enumerate(paths):
+        pack_path = Path(p)
+        ep_dir = pack_path.parent
+
+        final_ticks: int | None = None
+        target_ticks: int | None = None
+        score_path = ep_dir / "score.json"
+        if score_path.exists():
+            try:
+                score = json.loads(score_path.read_text(encoding="utf-8"))
+                metrics = score.get("metrics") or {}
+                if metrics.get("final_ticks") is not None:
+                    final_ticks = int(metrics["final_ticks"])
+                if metrics.get("target_ticks") is not None:
+                    target_ticks = int(metrics["target_ticks"])
+            except (json.JSONDecodeError, TypeError, ValueError, OSError):
+                pass
+
+        if pack_path.exists() and final_ticks is None:
+            try:
+                pack = json.loads(pack_path.read_text(encoding="utf-8"))
+                if pack.get("final_ticks") is not None:
+                    final_ticks = int(pack["final_ticks"])
+            except (json.JSONDecodeError, TypeError, ValueError, OSError):
+                pass
+
+        actions = _full_actions_from_trace(ep_dir / "agent_traces" / "coordinator.jsonl")
+        # Opaque attempt id only — no episode_id / generation / gN labels.
+        priors.append(
+            {
+                "attempt": i,
+                "final_ticks": final_ticks,
+                "target_ticks": target_ticks,
+                "actions": actions,
+            }
         )
-    # Prefer newer generations when truncating
-    text = ""
-    for block in reversed(blocks):
-        candidate = block if not text else block + "\n---\n" + text
-        if len(candidate) > max_total_chars:
-            if not text:
-                text = block[: max_total_chars - 20] + "\n...[truncated]..."
-            break
-        text = candidate
-    return text
+
+    return {"count": len(priors), "priors": priors}

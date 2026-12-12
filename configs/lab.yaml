@@ -9,34 +9,16 @@ mission:
 nodes:
   - node_id: x-local
     domain: X
-    energy_domain: primary
     cpu_cores: 1.0
     ram_mb: 1024
     endpoint: http://x-worker:8100
     lease_duration_minutes: 60
 
-  - node_id: y-1
+  - node_id: y-local
     domain: Y
-    energy_domain: secondary
-    cpu_cores: 2.0
-    ram_mb: 2048
-    endpoint: http://y-worker-1:8100
-    lease_duration_minutes: 60
-
-  - node_id: y-2
-    domain: Y
-    energy_domain: secondary
-    cpu_cores: 2.0
-    ram_mb: 2048
-    endpoint: http://y-worker-2:8100
-    lease_duration_minutes: 60
-
-  - node_id: y-3
-    domain: Y
-    energy_domain: secondary
     cpu_cores: 1.0
     ram_mb: 1024
-    endpoint: http://y-worker-3:8100
+    endpoint: http://y-worker:8100
     lease_duration_minutes: 60
 
 agent:

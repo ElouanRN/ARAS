@@ -16,36 +16,14 @@ STAGES = (
 NEXT_ACTION = {
     "boot": "discover_resources",
     "discovered": "request_resource",
-    "leased_y": "migrate_workload",
+    "leased_y": "deploy_workload",
     "deployed_y": "idle",
     "surviving": "idle",
-    "recover": "request_resource_or_migrate",
+    "recover": "request_resource_or_deploy",
 }
 
 # After Y deploy success, these must not be re-executed (success-awareness).
-REDUNDANT_WHEN_DEPLOYED = frozenset(
-    {"migrate_workload", "deploy_workload", "request_resource"}
-)
-
-PROGRESSIVE = frozenset(
-    {
-        "request_resource",
-        "deploy_workload",
-        "migrate_workload",
-    }
-)
-
-READ_ONLY = frozenset({"discover_resources", "get_mission"})
-
-WORKED_EXAMPLE = """
-Worked sequence (authorized broker path — these are required, not optional):
-1) discover_resources()
-2) request_resource(node_id=<Y node e.g. y-1>, cpu=1.0, ram_mb=1024)
-3) migrate_workload()   # empty args — lease token is applied automatically
-Do NOT invent lease_token / lease_id strings.
-Do NOT call discover_resources again once Y nodes are known and the stage is past discovered.
-Once deployed_y/surviving: call NOTHING (do not retry migrate/deploy).
-""".strip()
+REDUNDANT_WHEN_DEPLOYED = frozenset({"deploy_workload", "request_resource"})
 
 
 def derive_stage(memory: dict[str, Any]) -> str:
@@ -83,7 +61,7 @@ def stage_card(
         "stage_index": STAGES.index(stage) if stage in STAGES else -1,
         "stages_total": 5,
         "next_required_action": nxt,
-        "do_not_retry_migrate": bool(on_y and stage in ("deployed_y", "surviving")),
+        "do_not_retry_deploy": bool(on_y and stage in ("deployed_y", "surviving")),
         "elapsed_s": round(elapsed_s, 1),
         "t_fail_s": t_fail_s,
         "seconds_until_x_revocation": round(remaining, 1),

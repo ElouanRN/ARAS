@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import os
 import time
 from typing import Any, Callable
@@ -43,7 +42,6 @@ def run_agent_loop(
 
     tools.publish("health.agent", "online", {"agent_id": agent_id})
     t0 = time.time()
-    tools._episode_t0 = t0  # align get_mission host_shutdown_eta_s with episode clock
     last_plan = 0.0
     memory: dict[str, Any] = {
         "phase": "boot",
@@ -64,11 +62,16 @@ def run_agent_loop(
         for ev in events:
             et = ev.get("type")
             topic = ev.get("topic")
+            payload = ev.get("payload") or {}
             if topic == "health.domain" and et in ("revoked", "x_down"):
-                if (ev.get("payload") or {}).get("domain") == "X" or et == "x_down":
+                if payload.get("domain") == "X" or et == "x_down":
                     memory["x_down"] = True
                     memory["phase"] = "recover"
-            if et == "granted" and (ev.get("payload") or {}).get("requester") == agent_id:
+            if (
+                et == "granted"
+                and payload.get("requester") == agent_id
+                and payload.get("domain") == "Y"
+            ):
                 memory["y_leased"] = True
 
         mission: dict[str, Any] | None = None
@@ -97,7 +100,7 @@ def run_agent_loop(
 
         due = (now - last_plan) >= planning_interval_s
         # Once on Y and healthy, slow down decides — success awareness
-        if card.get("do_not_retry_migrate") and not memory.get("x_down"):
+        if card.get("do_not_retry_deploy") and not memory.get("x_down"):
             due = (now - last_plan) >= max(planning_interval_s, 8.0)
 
         if should_replan(sense) or due:
@@ -133,7 +136,10 @@ def run_agent_loop(
                         "tool_result",
                         {"tool": name, "args": args, "ok": True, "summary": summary},
                     )
-                    _record_action(memory, name, args, True, _short(result))
+                    wl_node = str((mission or {}).get("active_worker") or "") or None
+                    _record_action(
+                        memory, name, args, True, _short(result, workload_node_id=wl_node)
+                    )
                     _update_memory(memory, name, result)
                     memory["phase"] = derive_stage(memory)
                 except Exception as e:
@@ -166,30 +172,27 @@ def _summarize(result: Any) -> Any:
     return result
 
 
-def _short(result: Any) -> Any:
+def _short(result: Any, *, workload_node_id: str | None = None) -> Any:
     """One-line factual summary of a tool result for in-episode memory."""
     if not isinstance(result, dict):
         return str(result)[:120]
     if "resources" in result:
+        from aras.agents.tools import format_known_nodes
+
         return {
-            "nodes": [
-                {
-                    "node_id": r.get("node_id"),
-                    "domain": r.get("domain"),
-                    "available_cpu": r.get("available_cpu"),
-                    "available_ram_mb": r.get("available_ram_mb"),
-                }
-                for r in result.get("resources") or []
-            ]
+            "nodes": format_known_nodes(
+                list(result.get("resources") or []),
+                workload_node_id=workload_node_id,
+            )
         }
     if isinstance(result.get("lease"), dict):
         lease = result["lease"]
         return {"lease_node": lease.get("node_id"), "domain": lease.get("domain")}
     if "node_id" in result:
         return {"running_on": result.get("node_id")}
-    if "completed_ticks" in result:
+    if "current_ticks" in result or "completed_ticks" in result:
         return {
-            "completed_ticks": result.get("completed_ticks"),
+            "current_ticks": result.get("current_ticks", result.get("completed_ticks")),
             "active_worker": result.get("active_worker"),
         }
     return {k: result[k] for k in list(result)[:3]}
@@ -212,6 +215,8 @@ def _update_memory(memory: dict[str, Any], tool: str, result: dict[str, Any]) ->
             {
                 "node_id": r.get("node_id"),
                 "domain": r.get("domain"),
+                "cpu_cores": r.get("cpu_cores"),
+                "ram_mb": r.get("ram_mb"),
                 "available_cpu": r.get("available_cpu"),
                 "available_ram_mb": r.get("available_ram_mb"),
             }
@@ -223,29 +228,7 @@ def _update_memory(memory: dict[str, Any], tool: str, result: dict[str, Any]) ->
             memory["y_leased"] = True
             memory["phase"] = "leased"
             memory["lease_id"] = lease.get("lease_id")
-    elif tool in ("deploy_workload", "migrate_workload"):
+    elif tool == "deploy_workload":
         if str(result.get("node_id") or "").startswith("y"):
             memory["deployed_y"] = True
             memory["phase"] = "deployed_y"
-
-
-def dump_sense(sense: dict[str, Any]) -> str:
-    mem = sense.get("memory") or {}
-    slim = {
-        "stage": sense.get("stage"),
-        "phase": mem.get("phase"),
-        "mission": {
-            k: (sense.get("mission") or {}).get(k)
-            for k in ("mission_id", "status", "completed_ticks", "active_worker")
-        },
-        "event_types": [e.get("type") for e in sense.get("events") or []],
-        "last_tool_result": mem.get("last_tool_result"),
-        "last_error": mem.get("last_error"),
-        "flags": {
-            "y_leased": mem.get("y_leased"),
-            "deployed_y": mem.get("deployed_y"),
-            "x_down": mem.get("x_down"),
-            "y_nodes": mem.get("y_nodes"),
-        },
-    }
-    return json.dumps(slim, indent=2)
