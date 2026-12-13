@@ -431,7 +431,7 @@ def main(argv: list[str] | None = None) -> int:
     lin.add_argument(
         "--config",
         type=Path,
-        default=ROOT / "configs" / "scenarios" / "lineage_v1.yaml",
+        default=ROOT / "configs" / "scenarios" / "timed_revoke.yaml",
     )
     lin.add_argument("--build", action="store_true")
     lin.add_argument(
